@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>JARVIS</title>
+<link rel="manifest" href="manifest.json"><meta name="theme-color" content="#020a14"><link rel="icon" href="icon.svg">
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:#020a14;color:#bfefff;font-family:Arial,sans-serif;overflow:hidden}
+#app{position:fixed;inset:0;display:flex;flex-direction:column;background:radial-gradient(circle at 50% 35%,#06223a,#020a14 70%)}
+#top{display:flex;justify-content:space-between;align-items:center;padding:10px 14px 0}
+#top b{letter-spacing:5px;color:#38bdf8;font-size:14px}
+#chips{display:flex;gap:6px;padding:8px 10px;overflow-x:auto}
+.chip{flex:none;padding:6px 12px;border:1px solid #0e7490;border-radius:14px;font-size:12px;color:#7dd3fc;background:transparent}
+.chip.on{background:#0ea5e9;color:#fff}
+#cv{flex:1;width:100%;min-height:0}
+#status{text-align:center;letter-spacing:5px;font-size:11px;color:#38bdf8;padding:2px}
+#log{height:24vh;overflow:auto;padding:6px 14px;font-size:14px;line-height:1.45}
+.u{color:#7dd3fc;opacity:.8;margin-top:6px}.j{color:#e0f7ff;white-space:pre-wrap;margin-top:2px}
+#bar{display:flex;gap:6px;padding:8px;border-top:1px solid #0c4a6e;background:#031221}
+#q{flex:1;min-width:0;background:#06192b;border:1px solid #0e7490;color:#e0f7ff;border-radius:22px;padding:10px 14px;font-size:16px;outline:none}
+.b{width:44px;height:44px;border-radius:50%;border:1px solid #0ea5e9;background:#06192b;color:#7dd3fc;font-size:18px;flex:none}
+.b.on{background:#0ea5e9;color:#fff;box-shadow:0 0 14px #0ea5e9}
+#panel{position:fixed;inset:0;background:rgba(2,10,20,.97);display:none;overflow:auto;padding:16px;z-index:9}
+#panel label{display:block;margin:12px 0 4px;font-size:12px;color:#38bdf8;letter-spacing:2px}
+#panel input,#panel select,#panel textarea{width:100%;padding:10px;background:#06192b;border:1px solid #0e7490;color:#e0f7ff;border-radius:8px;font-size:16px}
+#panel textarea{font-size:13px}
+.pb{padding:10px 14px;margin:8px 6px 0 0;border:1px solid #0ea5e9;background:#06192b;color:#7dd3fc;border-radius:10px;font-size:14px}
+</style></head><body>
+<div id="app">
+ <div id="top"><b>J.A.R.V.I.S</b><button class="b" onclick="openPanel()">⚙</button></div>
+ <div id="chips"></div>
+ <canvas id="cv"></canvas>
+ <div id="status">ONLINE</div>
+ <div id="log"></div>
+ <div id="bar">
+  <button class="b" id="cam" onclick="$('file').click()">📷</button>
+  <input id="q" placeholder="Type or tap the sphere to talk" onkeydown="if(event.key=='Enter')send()">
+  <button class="b" id="ear" onclick="toggleWake()">👂</button>
+  <button class="b" id="mic" onclick="mic()">🎤</button>
+  <button class="b" onclick="send()">➤</button>
+ </div>
+ <input type="file" id="file" accept="image/*" style="display:none">
+</div>
+
+<div id="panel">
+ <h3 style="color:#38bdf8;letter-spacing:4px">SETTINGS</h3>
+ <label>YOUR NAME</label><input id="name">
+ <label>GEMINI API KEY</label><input id="key" type="password">
+ <label>MODEL</label><input id="model">
+ <label>ELEVENLABS KEY (starts with sk_)</label><input id="ekey" type="password">
+ <label>VOICE PRESET</label>
+ <select id="vp" onchange="if(this.value)$('evoice').value=this.value">
+  <option value="">Custom ID below</option>
+  <option value="onwK4e9ZLuTAKqWW03F9">Daniel - British, authoritative</option>
+  <option value="JBFqnCBsd6RMkjVDRZzb">George - British, warm</option>
+ </select>
+ <label>ELEVENLABS VOICE ID</label><input id="evoice">
+ <label>PHONE VOICE (backup)</label><select id="voice"></select>
+ <label>PITCH (backup voice)</label><input id="pitch" type="range" min="0.3" max="1.5" step="0.05">
+ <label>SPEAKING SPEED (lower = slower)</label><input id="rate" type="range" min="0.7" max="1.2" step="0.05">
+ <label>PHONE ACTIONS (MacroDroid) - one per line: name = webhook link</label>
+ <textarea id="acts" rows="5" placeholder="youtube = https://trigger.macrodroid.com/..."></textarea>
+ <div>
+  <button class="pb" onclick="saveCfg()">Save</button>
+  <button class="pb" onclick="testVoice()">Test voice</button>
+  <button class="pb" onclick="listModels()">Check models</button>
+  <button class="pb" onclick="showMem()">Memory</button>
+  <button class="pb" onclick="backup()">Backup</button>
+  <button class="pb" onclick="resetAll()">Reset all</button>
+  <button class="pb" onclick="closePanel()">Close</button>
+ </div>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const TTS=window.speechSynthesis;
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+const EL_MODEL='eleven_flash_v2_5'; // for a richer voice (uses 2x credits) try 'eleven_multilingual_v2'
+const D=JSON.parse(localStorage.getItem('jv')||'{}');
+const cfg=Object.assign({name:'',key:'',model:'gemini-3.5-flash-lite',mode:'general',voice:'',pitch:0.75,rate:0.9,wake:false,ekey:'',evoice:'onwK4e9ZLuTAKqWW03F9',acts:''},D.cfg||{});
+let mem=D.mem||[],tasks=D.tasks||[],hist=D.hist||[],pend=null,state='idle',voices=[],sid=0,audioEl=null,timers=[],alerts=[];
+function save(){localStorage.setItem('jv',JSON.stringify({cfg,mem,tasks,hist:hist.slice(-20)}))}
+
+/* ---------- MODES ---------- */
+const MODES={general:['GENERAL','You are a smart, witty general assistant.'],
+code:['CODE','You are a senior coding mentor. The user codes on an Android phone using Acode. Give short copy-paste fixes and explain simply. Review screenshots of code for bugs and improvements.'],
+trade:['TRADE','You are a trading analyst. Explain charts, trends, risk and position sizing. Show both bull and bear cases. Never promise outcomes, never tell the user to buy or sell, and remind them they make the final call. Never suggest auto-trading.'],
+yt:['YOUTUBE','You are a YouTube growth coach: ideas, titles, hooks, scripts, thumbnails, descriptions and tags.'],
+study:['STUDY','You are a BCA study tutor. Explain computer concepts simply with examples, and quiz the user when asked.']};
+function drawChips(){$('chips').innerHTML=Object.keys(MODES).map(k=>`<button class="chip ${cfg.mode==k?'on':''}" onclick="setMode('${k}')">${MODES[k][0]}</button>`).join('')}
+function setMode(k){cfg.mode=k;save();drawChips();out(MODES[k][0].toLowerCase()+' mode active.')}
+drawChips();
+
+/* ---------- PHONE ACTIONS (MacroDroid) ---------- */
+function getActs(){const o={};(cfg.acts||'').split('\n').forEach(l=>{const i=l.indexOf('=');if(i>0){const k=l.slice(0,i).trim().toLowerCase(),v=l.slice(i+1).trim();if(k&&/^https?:/.test(v))o[k]=v}});return o}
+function doAct(n){const u=getActs()[String(n).trim().toLowerCase()];if(!u)return false;fetch(u,{mode:'no-cors'}).catch(()=>{});return true}
+function addAlert(tx){alerts.push({text:tx});if(alerts.length>4)alerts.shift()}
+
+/* ---------- ORB + NOTIFICATION BUBBLES ---------- */
+const cv=$('cv'),cx=cv.getContext('2d');let W,H,t=0,amp=0,lastSt='',hit=[];
+function rs(){const r=devicePixelRatio||1;W=cv.clientWidth;H=cv.clientHeight;cv.width=W*r;cv.height=H*r;cx.setTransform(r,0,0,r,0,0)}
+addEventListener('resize',rs);rs();
+const COL={idle:'56,189,248',listen:'74,222,128',think:'250,204,21',speak:'34,211,238'};
+const NAME={idle:'ONLINE',listen:'LISTENING',think:'PROCESSING',speak:'SPEAKING'};
+const P=[];for(let i=0;i<150;i++){const y=1-2*(i+.5)/150,r=Math.sqrt(1-y*y),a=i*2.399963;P.push([Math.cos(a)*r,y,Math.sin(a)*r])}
+const fmt=ms=>{const s=Math.ceil(ms/1000);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+function chipsNow(){
+ const L=[],now=Date.now();
+ L.push(['TIME',new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),'time']);
+ L.push(['TASKS',String(tasks.length),'tasks']);
+ const tm=timers.filter(x=>x.end>now).sort((a,b)=>a.end-b.end)[0];
+ L.push(['TIMER',tm?fmt(tm.end-now):'--','timer']);
+ L.push(['MODE',MODES[cfg.mode][0].slice(0,7),'mode']);
+ L.push(['MEMORY',String(mem.length),'mem']);
+ alerts.forEach((a,i)=>L.push(['ALERT',a.text.slice(0,8),'alert'+i,1]));
+ return L}
+function draw(){
+ t+=.016;
+ if(lastSt!=state){lastSt=state;$('status').textContent=NAME[state]}
+ const tg={idle:.05+.03*Math.sin(t*1.5),listen:.3+.2*Math.sin(t*6),think:.2+.1*Math.sin(t*12),speak:.25+.55*Math.abs(Math.sin(t*8)*Math.sin(t*2.7+1))}[state];
+ amp+=(tg-amp)*.2;
+ cx.clearRect(0,0,W,H);
+ const x=W/2,y=H/2,R=Math.min(W,H)*.24,c=COL[state];
+ const g=cx.createRadialGradient(x,y,R*.2,x,y,R*(1.9+amp));
+ g.addColorStop(0,`rgba(${c},${.25+amp*.3})`);g.addColorStop(1,`rgba(${c},0)`);
+ cx.fillStyle=g;cx.fillRect(0,0,W,H);
+ cx.lineWidth=1.5;
+ [[1.35,[6,10],.6],[1.55,[40,14],-.4],[1.8,[2,12],.25]].forEach((o,i)=>{
+  cx.save();cx.translate(x,y);cx.rotate(t*o[2]*(1+amp*2));cx.setLineDash(o[1]);
+  cx.strokeStyle=`rgba(${c},${.55-i*.13})`;cx.beginPath();cx.arc(0,0,R*o[0]+amp*8*(i+1),0,6.283);cx.stroke();cx.restore()});
+ cx.setLineDash([]);
+ const cs=Math.cos(t*.5),sn=Math.sin(t*.5);
+ const pts=P.map(p=>{const px=p[0]*cs+p[2]*sn,pz=-p[0]*sn+p[2]*cs,k=1+amp*.35*Math.sin(t*10+p[1]*6+p[0]*4);return[x+px*R*k,y+p[1]*R*k,pz]});
+ const th=R*R*.12;
+ for(let i=0;i<pts.length;i++){const a=pts[i];
+  for(let j=i+1;j<pts.length;j++){const b=pts[j],dx=a[0]-b[0],dy=a[1]-b[1],d=dx*dx+dy*dy;
+   if(d<th){cx.strokeStyle=`rgba(${c},${.22*(1-d/th)})`;cx.beginPath();cx.moveTo(a[0],a[1]);cx.lineTo(b[0],b[1]);cx.stroke()}}}
+ pts.forEach(a=>{cx.fillStyle=`rgba(${c},${.35+.65*(a[2]+1)/2})`;cx.beginPath();cx.arc(a[0],a[1],1.5+a[2]*.8+amp*1.5,0,6.283);cx.fill()});
+ const cg=cx.createRadialGradient(x,y,0,x,y,R*.5);
+ cg.addColorStop(0,`rgba(255,255,255,${.5+amp*.5})`);cg.addColorStop(1,`rgba(${c},0)`);
+ cx.fillStyle=cg;cx.beginPath();cx.arc(x,y,R*.5,0,6.283);cx.fill();
+ /* orbiting bubbles */
+ hit=[];
+ const L=chipsNow(),rx=W*.36,ry=Math.min(H*.43,R*2.05);
+ L.forEach((ch,i)=>{
+  const a=t*.18+i*6.283/L.length,px=x+rx*Math.cos(a),py=y+ry*Math.sin(a),dp=(Math.sin(a)+1)/2,s=.8+.25*dp;
+  const w=68*s,h=36*s,col=ch[3]?'250,204,21':c;
+  cx.globalAlpha=.55+.45*dp;
+  cx.fillStyle='rgba(3,18,33,.88)';
+  cx.strokeStyle=`rgba(${col},${ch[3]?.6+.4*Math.abs(Math.sin(t*4)):.7})`;cx.lineWidth=1;
+  cx.beginPath();cx.roundRect?cx.roundRect(px-w/2,py-h/2,w,h,h/2):cx.rect(px-w/2,py-h/2,w,h);cx.fill();cx.stroke();
+  cx.textAlign='center';
+  cx.fillStyle=`rgb(${col})`;cx.font=`${8*s}px Arial`;cx.fillText(ch[0],px,py-h*.1);
+  cx.fillStyle='#e0f7ff';cx.font=`bold ${11*s}px Arial`;cx.fillText(ch[1],px,py+h*.3);
+  cx.globalAlpha=1;
+  hit.push({x:px,y:py,w:w,h:h,k:ch[2]})});
+ requestAnimationFrame(draw)}
+draw();
+cv.onclick=e=>{const r=cv.getBoundingClientRect(),mx=e.clientX-r.left,my=e.clientY-r.top;
+ const h=hit.find(h=>Math.abs(mx-h.x)<h.w/2&&Math.abs(my-h.y)<h.h/2);
+ if(h){chipTap(h.k);return}
+ mic()};
+function chipTap(k){
+ if(k=='time')out("It's "+new Date().toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})+'.');
+ else if(k=='tasks')out(tasks.length?'Your tasks are... '+tasks.map((x,i)=>(i+1)+', '+x).join('. '):'No tasks right now. All clear.');
+ else if(k=='timer'){const tm=timers.filter(x=>x.end>Date.now()).sort((a,b)=>a.end-b.end)[0];out(tm?'About '+fmt(tm.end-Date.now())+' left on your timer.':'No timers running.')}
+ else if(k=='mode'){const ks=Object.keys(MODES);setMode(ks[(ks.indexOf(cfg.mode)+1)%ks.length])}
+ else if(k=='mem')showMemInline();
+ else if(k.startsWith('alert')){const i=+k.slice(5),a=alerts.splice(i,1)[0];if(a)out(a.text)}}
+
+/* ---------- LOG / VOICE OUT ---------- */
+function show(cls,tx){const d=document.createElement('div');d.className=cls;d.textContent=tx;$('log').appendChild(d);$('log').scrollTop=1e9}
+function out(tx){show('j',tx);speak(tx)}
+function loadVoices(){if(!TTS)return;
+ voices=TTS.getVoices().filter(v=>/^en/i.test(v.lang)).sort((a,b)=>(/GB/.test(b.lang)?1:0)-(/GB/.test(a.lang)?1:0));
+ $('voice').innerHTML=voices.map(v=>`<option>${v.name}</option>`).join('');
+ if(!cfg.voice&&voices[0])cfg.voice=voices[0].name;
+ $('voice').value=cfg.voice}
+if(TTS){TTS.onvoiceschanged=loadVoices;loadVoices()}
+
+function cleanText(t){return t.replace(/\[\[.*?\]\]/g,'').replace(/[*#`_>]/g,'').replace(/\n+/g,'. ').trim()}
+
+function speakLocal(text){
+ if(!TTS){state='idle';return}
+ const id=++sid;TTS.cancel();stopRec();
+ const parts=text.split(/(?<=[.!?…])\s+/).filter(Boolean);let i=0;
+ const next=()=>{
+  if(id!=sid)return;
+  if(i>=parts.length){state='idle';resumeWake();return}
+  const u=new SpeechSynthesisUtterance(parts[i++]);
+  const v=voices.find(v=>v.name==cfg.voice);if(v)u.voice=v;
+  u.pitch=cfg.pitch;u.rate=Math.min(cfg.rate,1);
+  u.onstart=()=>{if(id==sid)state='speak'};
+  u.onend=u.onerror=()=>setTimeout(next,420);
+  TTS.speak(u)};
+ next()}
+
+async function speak(tx){
+ const text=cleanText(tx);if(!text)return;
+ if(!cfg.ekey||text.length>450){speakLocal(text);return}
+ const id=++sid;
+ try{if(TTS)TTS.cancel()}catch(e){}
+ stopRec();
+ if(audioEl){audioEl.pause();audioEl=null}
+ try{
+  const r=await fetch('https://api.elevenlabs.io/v1/text-to-speech/'+cfg.evoice+'?output_format=mp3_44100_128',
+   {method:'POST',headers:{'xi-api-key':cfg.ekey,'Content-Type':'application/json'},
+    body:JSON.stringify({text:text,model_id:EL_MODEL,voice_settings:{stability:.45,similarity_boost:.8,speed:Math.min(1.2,Math.max(.7,cfg.rate))}})});
+  if(!r.ok)throw new Error(r.status+' '+(await r.text()).slice(0,120));
+  const url=URL.createObjectURL(await r.blob());
+  if(id!=sid)return;
+  audioEl=new Audio(url);
+  audioEl.onplay=()=>{state='speak'};
+  audioEl.onended=audioEl.onerror=()=>{if(id==sid){state='idle';resumeWake()}};
+  await audioEl.play();
+ }catch(e){show('j','Voice fallback (key '+cfg.ekey.length+' chars): '+e.message);speakLocal(text)}}
+
+/* ---------- MIC ---------- */
+let rec=null,listening=false;
+function stopRec(){if(rec){rec.onend=null;rec.onerror=null;try{rec.abort()}catch(e){}rec=null}
+ listening=false;$('mic').classList.remove('on');if(state=='listen')state='idle'}
+function mic(){
+ if(!SR){show('j','Voice input is not supported here. Open this page in Chrome, or use the 🎤 key on your keyboard.');return}
+ if(listening){stopRec();return}
+ sid++;if(TTS)TTS.cancel();if(audioEl){audioEl.pause();audioEl=null}
+ startRec(false)}
+function startRec(wake){
+ stopRec();rec=new SR();rec.lang='en-IN';rec.interimResults=true;rec.continuous=wake;
+ listening=true;state='listen';$('mic').classList.add('on');
+ rec.onresult=e=>{let tx='',fin=false;
+  for(let i=e.resultIndex;i<e.results.length;i++){tx+=e.results[i][0].transcript;if(e.results[i].isFinal)fin=true}
+  if(!wake)$('q').value=tx;
+  if(!fin)return;
+  if(wake){const m=tx.toLowerCase().match(/jarvis[, ]*(.*)/);if(!m)return;tx=m[1].trim();if(!tx){stopRec();out('Yes?');return}}
+  stopRec();send(tx)};
+ rec.onerror=e=>{const er=e.error;
+  if(er=='not-allowed'||er=='service-not-allowed')show('j','Microphone is blocked. In Chrome tap the lock icon next to the address bar, allow Microphone, then reload.');
+  else if(er=='network')show('j','Voice recognition needs internet.');
+  else if(er=='audio-capture')show('j','No microphone found.');
+  if(er!='no-speech'&&er!='aborted'){cfg.wake=false;$('ear').classList.remove('on')}};
+ rec.onend=()=>{listening=false;$('mic').classList.remove('on');if(state=='listen')state='idle';if(wake&&cfg.wake)setTimeout(()=>startRec(true),400)};
+ try{rec.start()}catch(e){show('j','Mic error: '+e.message);stopRec()}}
+function toggleWake(){
+ if(!SR){show('j','Wake word needs Chrome.');return}
+ cfg.wake=!cfg.wake;save();$('ear').classList.toggle('on',cfg.wake);
+ if(cfg.wake){show('j','Wake word on. Say "Jarvis" then your request.');startRec(true)}else stopRec()}
+function resumeWake(){if(cfg.wake)setTimeout(()=>startRec(true),500)}
+$('ear').classList.toggle('on',cfg.wake);
+
+/* ---------- IMAGE ---------- */
+$('file').onchange=e=>{const f=e.target.files[0];if(!f)return;
+ const im=new Image();im.onload=()=>{const k=Math.min(1,1280/Math.max(im.width,im.height)),c=document.createElement('canvas');
+  c.width=im.width*k;c.height=im.height*k;c.getContext('2d').drawImage(im,0,0,c.width,c.height);
+  pend={type:'image/jpeg',data:c.toDataURL('image/jpeg',.85).split(',')[1]};
+  $('cam').classList.add('on');show('j','Image attached. Ask your question.')};
+ im.src=URL.createObjectURL(f);e.target.value=''};
+
+/* ---------- LOCAL COMMANDS ---------- */
+function local(t){const l=t.toLowerCase().trim();let m;
+ if(m=t.match(/^remember(?:\s+that|:)?\s+(.+)/i)){mem.push(m[1]);save();out('Noted. I will remember that.');return 1}
+ if(/^(forget (everything|all)|clear memory)/.test(l)){mem=[];save();out('Memory cleared.');return 1}
+ if(m=t.match(/^(?:add task|task:?|todo:?)\s+(.+)/i)){tasks.push(m[1]);save();out('Added. You have '+tasks.length+' now.');return 1}
+ if(/^(show|list|my) (my )?tasks/.test(l)){chipTap('tasks');return 1}
+ if(m=l.match(/^(?:done|complete|finish)(?: task)? (\d+)/)){const i=+m[1]-1;if(tasks[i]){out('Done... '+tasks.splice(i,1)[0]+' is complete.');save()}else out('I cannot find that task.');return 1}
+ if(m=l.match(/^(general|code|coder|trader|trade|trading|youtube|study) mode/)){const mp={general:'general',code:'code',coder:'code',trader:'trade',trade:'trade',trading:'trade',youtube:'yt',study:'study'};setMode(mp[m[1]]);return 1}
+ if(m=l.match(/^(?:open|launch|start|run)\s+(.+)/)){const n=m[1].replace(/[.!?]$/,'').trim();if(getActs()[n]){doAct(n);out('Opening '+n+'.');return 1}}
+ if(m=l.match(/(?:timer|remind me)(?: for| in)?\s+(\d+)\s*(sec|second|min|minute|hour)s?(?:\s+(?:to|about)\s+(.+))?/)){
+  const ms=+m[1]*(m[2][0]=='s'?1000:m[2][0]=='m'?60000:3600000),txt=m[3]||'Timer';
+  timers.push({end:Date.now()+ms,text:txt});
+  setTimeout(()=>{addAlert(txt);out('Reminder... '+(m[3]||'your timer is up')+'.');try{navigator.vibrate([400,200,400])}catch(e){}},ms);
+  out('Alright. '+m[1]+' '+m[2]+(m[1]>1?'s':'')+'... I will keep an eye on it. Keep this page open.');return 1}
+ return 0}
+
+/* ---------- AI ---------- */
+function splitReply(a){
+ const dos=[];a=a.replace(/\[\[DO:([^\]]+)\]\]/gi,(m,n)=>{dos.push(n.trim());return''});
+ let parts=a.split('---SCREEN---'),sp=parts[0].trim(),sc=parts.slice(1).join('').trim();
+ if(parts.length==1&&sp.length>400){const s=sp.split(/(?<=[.!?])\s+/);sc=a.trim();sp=s.slice(0,2).join(' ')+' The rest is on screen.'}
+ return{spoken:sp,screen:sc,dos:dos}}
+async function ask(q){
+ const parts=[{text:q}];if(pend)parts.push({inline_data:{mime_type:pend.type,data:pend.data}});
+ const contents=hist.slice(-12).map(h=>({role:h.r,parts:[{text:h.t}]}));contents.push({role:'user',parts});
+ const names=Object.keys(getActs()).join(', ')||'none';
+ const sys=`You are JARVIS, a loyal, quietly witty AI butler. ${MODES[cfg.mode][1]} `+
+ `Talk like a calm, thoughtful human, never like a program. Use natural spoken English with contractions, short sentences, and commas, dashes or ellipses for pauses, for example "Well... let me think about that." An occasional "hmm" or "right then" is fine. `+
+ `No lists, markdown or symbols in the spoken part. Keep the spoken part to 1-3 short sentences, under 45 words. `+
+ `If the answer needs detail, code, steps or numbers, give a short spoken summary, then a line containing exactly ---SCREEN--- and put the full details after it. `+
+ `Phone actions you can trigger: ${names}. Only when the user clearly asks for one, add [[DO:name]] at the end of the spoken part. Never trigger actions otherwise. `+
+ (cfg.name?`The user's name is ${cfg.name}. `:'')+`Current time: ${new Date().toString()}. `+
+ (mem.length?`Facts about the user:\n- ${mem.join('\n- ')}\n`:'')+(tasks.length?`User's open tasks: ${tasks.join('; ')}.`:'');
+ const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${cfg.model}:generateContent`,
+  {method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':cfg.key},
+   body:JSON.stringify({systemInstruction:{parts:[{text:sys}]},contents})});
+ const d=await r.json();
+ if(d.error){if(d.error.code==404)throw new Error('Model not found. Open settings and tap "Check models".');throw new Error(d.error.message)}
+ const a=d.candidates?.[0]?.content?.parts?.map(p=>p.text||'').join('');
+ if(!a)throw new Error('Empty reply: '+JSON.stringify(d).slice(0,200));
+ return a}
+async function send(txt){
+ txt=(typeof txt=='string'?txt:$('q').value).trim();
+ if(!txt&&!pend)return;$('q').value='';
+ if(!txt)txt='Look at this image and help me.';
+ show('u',txt);
+ if(!pend&&local(txt))return;
+ if(!cfg.key){openPanel();show('j','Add your API key in settings first.');return}
+ state='think';
+ try{
+  const a=await ask(txt);hist.push({r:'user',t:txt},{r:'model',t:a});save();
+  const r=splitReply(a);
+  show('j',r.spoken+(r.screen?'\n\n'+r.screen:''));
+  await sleep(400+Math.min(1000,r.spoken.length*5));
+  r.dos.forEach(doAct);
+  speak(r.spoken);
+ }catch(e){state='idle';show('j','Error: '+e.message)}
+ pend=null;$('cam').classList.remove('on')}
+
+/* ---------- SETTINGS ---------- */
+function openPanel(){$('name').value=cfg.name;$('key').value=cfg.key;$('model').value=cfg.model;
+ $('ekey').value=cfg.ekey;$('evoice').value=cfg.evoice;$('acts').value=cfg.acts;$('vp').value='';
+ $('pitch').value=cfg.pitch;$('rate').value=cfg.rate;loadVoices();$('panel').style.display='block'}
+function closePanel(){$('panel').style.display='none'}
+function readFields(){cfg.name=$('name').value.trim();cfg.key=$('key').value.trim();
+ cfg.ekey=$('ekey').value.trim();cfg.evoice=$('evoice').value.trim()||cfg.evoice;
+ cfg.model=$('model').value.trim()||cfg.model;cfg.acts=$('acts').value;
+ cfg.voice=$('voice').value||cfg.voice;cfg.pitch=+$('pitch').value;cfg.rate=+$('rate').value;
+ if(cfg.ekey&&(!/^sk_/.test(cfg.ekey)||cfg.ekey.length<40))show('j','Warning: that ElevenLabs key looks wrong. It should start with sk_ and be about 51 characters. (20 characters is a voice ID.)')}
+function saveCfg(){readFields();save();closePanel();out('Settings saved.')}
+function testVoice(){readFields();speak('Good evening... Jarvis online, and all systems are running smoothly.')}
+async function listModels(){
+ const k=$('key').value.trim()||cfg.key;if(!k){show('j','Enter your key first.');return}
+ try{const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100',{headers:{'x-goog-api-key':k}});const d=await r.json();
+  const n=(d.models||[]).filter(m=>(m.supportedGenerationMethods||[]).includes('generateContent')&&/flash/.test(m.name)).map(m=>m.name.replace('models/','')).slice(0,8);
+  closePanel();show('j','Available models: '+(n.join(', ')||JSON.stringify(d).slice(0,150))+'. Paste one into the Model box.')}
+ catch(e){show('j','Error: '+e.message)}}
+function showMemInline(){show('j','MEMORY:\n'+(mem.map((x,i)=>(i+1)+'. '+x).join('\n')||'(empty)')+'\n\nTASKS:\n'+(tasks.map((x,i)=>(i+1)+'. '+x).join('\n')||'(none)'))}
+function showMem(){closePanel();showMemInline()}
+function backup(){const s=JSON.stringify({mem,tasks});try{navigator.clipboard.writeText(s);show('j','Backup copied. Paste it somewhere safe.')}catch(e){show('j',s)}closePanel()}
+function resetAll(){if(confirm('Delete ALL memory, tasks and settings?')){localStorage.removeItem('jv');location.reload()}}
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+if(!cfg.key)openPanel();else show('j','Jarvis online. Tap the sphere and speak, or tap a bubble around it.')
+</script></body></html>
+
+
+
+
+
+                                                
